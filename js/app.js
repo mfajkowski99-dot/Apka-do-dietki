@@ -9,6 +9,13 @@ import {
   getDefaultState,
 } from './storage.js';
 import { downloadCalendarICS } from './ics.js';
+import { generateRecipeAI, askCoachAI } from './ai.js';
+import {
+  WEEKLY_STAPLES,
+  getIngredientMeta,
+  getProductPhotoUrl,
+  buildWeeklyShoppingList,
+} from './shopping.js';
 
 let state = loadState();
 let ui = {
@@ -18,6 +25,8 @@ let ui = {
   selectedRecipeIdx: 0,
   shoppingMode: false,
   gymDay: 'A',
+  aiGeneratingRecipe: false,
+  aiCoachLoading: false,
 };
 
 const mainView = document.getElementById('mainView');
@@ -203,11 +212,116 @@ function renderRecipes() {
 
   const topTabs = `
     <div class="seg-control">
-      <button class="seg-btn ${ui.recipeMode === 'meals' ? 'active' : ''}" data-action="recipe-mode" data-val="meals">Obiady 2–3 dni</button>
-      <button class="seg-btn ${ui.recipeMode === 'sweets' ? 'active' : ''}" data-action="recipe-mode" data-val="sweets">Słodkie ≤200</button>
-      <button class="seg-btn ${ui.recipeMode === 'add' ? 'active' : ''}" data-action="recipe-mode" data-val="add">+ Dodaj swój</button>
+      <button class="seg-btn ${ui.recipeMode === 'meals' ? 'active' : ''}" data-action="recipe-mode" data-val="meals">Obiady</button>
+      <button class="seg-btn ${ui.recipeMode === 'weekly' ? 'active' : ''}" data-action="recipe-mode" data-val="weekly">🛒 Tydzień</button>
+      <button class="seg-btn ${ui.recipeMode === 'sweets' ? 'active' : ''}" data-action="recipe-mode" data-val="sweets">Słodkie</button>
+      <button class="seg-btn ${ui.recipeMode === 'add' ? 'active' : ''}" data-action="recipe-mode" data-val="add">+ Własny</button>
     </div>
   `;
+
+  if (ui.recipeMode === 'weekly') {
+    const plan = state.weeklyPlan || {};
+    const totalDays = Object.values(plan).reduce((s, v) => s + Number(v || 0), 0);
+    const groups = buildWeeklyShoppingList(state, recipes);
+    const totalItems = groups.reduce((s, g) => s + g.items.length, 0);
+    const checkedCount = groups.reduce(
+      (s, g) => s + g.items.filter((i) => state.weeklyChecked[i.key]).length,
+      0
+    );
+
+    return `
+      ${topTabs}
+      <div class="card card-accent">
+        <div class="row-between">
+          <div>
+            <div class="title-md">Planer zakupów na cały tydzień</div>
+            <div class="muted small">Wybierz 2–3 obiady (po ile dni) + stałe produkty. Lista sama zsumuje ilości i ułoży je działami!</div>
+          </div>
+          <span class="pill pill-primary">${totalDays} dni</span>
+        </div>
+      </div>
+
+      <!-- Wybór obiadów na tydzień -->
+      <div class="card">
+        <div class="title-md">1. Wybierz obiady na ten tydzień</div>
+        ${recipes
+          .map((rec) => {
+            const days = Number(plan[rec.id] || 0);
+            return `
+            <div class="ing-row">
+              <div style="min-width:0; flex:1;">
+                <div style="font-weight:600; font-size:13px;">${rec.isAI ? '✨ ' : ''}${rec.name}</div>
+                <div class="small muted">${rec.kcalPerDay} kcal • ${rec.proteinPerDay} g B</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <button class="btn btn-sm" data-action="week-meal-delta" data-id="${rec.id}" data-val="-1">−</button>
+                <span class="mono" style="min-width:26px; text-align:center; font-weight:700;">${days}d</span>
+                <button class="btn btn-sm ${days > 0 ? 'btn-primary' : ''}" data-action="week-meal-delta" data-id="${rec.id}" data-val="1">+</button>
+              </div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+
+      <!-- Stałe produkty -->
+      <div class="card">
+        <div class="title-md">2. Stałe produkty (przekąski, kawa, słodkie)</div>
+        <div class="day-chips">
+          ${WEEKLY_STAPLES.map((st) => {
+            const active = (state.weeklyStaples || []).includes(st.id);
+            return `<button class="day-chip ${active ? 'active' : ''}" data-action="toggle-staple" data-id="${st.id}">${active ? '✓ ' : ''}${st.name} (${st.qty} ${st.unit})</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <!-- Dopisz własną rzecz -->
+      <form id="addWeeklyExtraForm" class="card">
+        <div class="title-md">3. Dopisz coś ekstra do koszyka</div>
+        <div style="display:flex; gap:8px;">
+          <input class="input" name="name" placeholder="np. woda niegazowana zgrzewka, kawa..." required />
+          <button type="submit" class="btn btn-primary">+</button>
+        </div>
+      </form>
+
+      <!-- Zbiorcza lista działami -->
+      <div class="row-between">
+        <div class="section-title" style="margin:0;">Lista zakupów (${checkedCount}/${totalItems})</div>
+        <button class="btn btn-sm" data-action="clear-weekly-checked">Odznacz koszyk</button>
+      </div>
+
+      ${
+        groups.length
+          ? groups
+              .map(
+                (g) => `
+              <div class="card">
+                <div class="title-md" style="font-size:14px;">${g.aisle}</div>
+                ${g.items
+                  .map((item) => {
+                    const done = !!state.weeklyChecked[item.key];
+                    return `
+                    <div class="ing-row" style="align-items:flex-start;">
+                      <div data-action="toggle-weekly-item" data-id="${item.key}" style="display:flex; align-items:flex-start; gap:9px; flex:1; cursor:pointer;">
+                        <span class="checkbox-box" style="width:20px; height:20px; ${done ? 'background:var(--primary);border-color:var(--primary);color:var(--primary-fg);' : ''}">${done ? '✓' : ''}</span>
+                        <div style="min-width:0; flex:1;">
+                          <div style="font-weight:600; ${done ? 'text-decoration:line-through; color:var(--muted);' : ''}">${item.name}</div>
+                          <div class="small muted">${item.hint}</div>
+                        </div>
+                      </div>
+                      <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+                        <span class="mono" style="font-weight:700; font-size:13px;">${item.qty} ${item.unit}</span>
+                        <a href="${item.photoUrl}" target="_blank" rel="noopener" class="pill pill-accent" style="text-decoration:none; font-size:11px;">🔍 Zdjęcie</a>
+                      </div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>`
+              )
+              .join('')
+          : `<div class="card muted small" style="text-align:center;">Wybierz przynajmniej 1 obiad albo produkt powyżej, aby zbudować listę zakupów.</div>`
+      }
+    `;
+  }
 
   if (ui.recipeMode === 'sweets') {
     return `
@@ -265,10 +379,38 @@ function renderRecipes() {
   }
 
   const r = recipes[ui.selectedRecipeIdx];
+  const aiGenBox = `
+    <div class="card card-accent">
+      <div class="row-between">
+        <span class="title-md">✨ Wygeneruj nowy przepis (AI)</span>
+        <span class="pill ${state.geminiApiKey ? 'pill-primary' : ''}">${state.geminiApiKey ? 'Gemini OK' : 'Ustaw klucz'}</span>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <input id="aiRecipeHint" class="input" type="text" placeholder="Opcjonalnie: np. coś z indykiem, makaron..." ${ui.aiGeneratingRecipe ? 'disabled' : ''} />
+        <button class="btn btn-primary" data-action="ai-gen-recipe" ${ui.aiGeneratingRecipe ? 'disabled' : ''}>
+          ${ui.aiGeneratingRecipe ? 'Tworzę...' : '✨ Nowy'}
+        </button>
+      </div>
+      <div class="small muted">AI omija: ${(state.dislikedFoods || []).join(', ') || 'brak wykluczeń'}.</div>
+    </div>
+  `;
+
+  if (!r) {
+    return `
+      ${topTabs}
+      ${aiGenBox}
+      <div class="card" style="text-align:center;">
+        <div class="muted small">Odrzuciłeś wszystkie obecne przepisy. Wygeneruj nowy przez AI powyżej lub przywróć domyślne.</div>
+        <button class="btn btn-sm" data-action="restore-recipes">Przywróć domyślne przepisy</button>
+      </div>
+    `;
+  }
+
   return `
     ${topTabs}
+    ${aiGenBox}
     <div class="row-between">
-      <div class="muted small">Bez surowego ogórka • Lodówka 2–3 dni</div>
+      <div class="muted small">Lodówka 2–3 dni • Przelicznik porcji</div>
       <div class="seg-control" style="width:auto; padding:3px;">
         <button class="seg-btn ${ui.recipeDays === 2 ? 'active' : ''}" style="padding:5px 10px;" data-action="recipe-days" data-val="2">2 dni</button>
         <button class="seg-btn ${ui.recipeDays === 3 ? 'active' : ''}" style="padding:5px 10px;" data-action="recipe-days" data-val="3">3 dni</button>
@@ -280,7 +422,7 @@ function renderRecipes() {
         .map(
           (rec, idx) => `
         <button class="chip ${ui.selectedRecipeIdx === idx ? 'active' : ''}" data-action="select-recipe" data-val="${idx}">
-          ${rec.name.split(' ').slice(0, 3).join(' ')}
+          ${rec.isAI ? '✨ ' : ''}${rec.name.split(' ').slice(0, 3).join(' ')}
         </button>`
         )
         .join('')}
@@ -288,7 +430,10 @@ function renderRecipes() {
 
     <div class="card">
       <div>
-        <div class="title-md">${r.name}</div>
+        <div class="row-between" style="align-items:flex-start;">
+          <div class="title-md">${r.isAI ? '✨ ' : ''}${r.name}</div>
+          <button class="btn btn-sm btn-danger" data-action="reject-recipe" data-id="${r.id}" title="Odrzuć ten przepis">✕ Odrzuć</button>
+        </div>
         <div class="row-wrap" style="margin-top:8px;">
           <span class="pill pill-primary">${r.kcalPerDay} kcal / porcja</span>
           <span class="pill pill-accent">${r.proteinPerDay} g białka</span>
@@ -307,17 +452,25 @@ function renderRecipes() {
             const key = `${r.id}-${i}`;
             const qty = Math.round(ing.qty * ui.recipeDays * 10) / 10;
             const checked = !!state.shoppingChecked[key];
+            const meta = getIngredientMeta(ing.name);
+            const photoUrl = getProductPhotoUrl(ing.name);
             return `
-            <div class="ing-row" ${ui.shoppingMode ? `data-action="toggle-shop-item" data-id="${key}" style="cursor:pointer;"` : ''}>
-              <div style="display:flex; align-items:center; gap:8px;">
+            <div class="ing-row" style="align-items:flex-start;">
+              <div ${ui.shoppingMode ? `data-action="toggle-shop-item" data-id="${key}" style="cursor:pointer; display:flex; align-items:flex-start; gap:8px; flex:1;"` : 'style="flex:1;"'}>
                 ${
                   ui.shoppingMode
                     ? `<span class="checkbox-box" style="width:19px; height:19px; ${checked ? 'background:var(--primary);border-color:var(--primary);color:var(--primary-fg);' : ''}">${checked ? '✓' : ''}</span>`
                     : ''
                 }
-                <span style="${ui.shoppingMode && checked ? 'text-decoration:line-through; color:var(--muted);' : ''}">${ing.name}</span>
+                <div>
+                  <div style="font-weight:600; ${ui.shoppingMode && checked ? 'text-decoration:line-through; color:var(--muted);' : ''}">${ing.name}</div>
+                  <div class="small muted">${meta.aisle} • ${meta.hint}</div>
+                </div>
               </div>
-              <span class="mono muted">${qty} ${ing.unit}</span>
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex-shrink:0;">
+                <span class="mono muted">${qty} ${ing.unit}</span>
+                <a href="${photoUrl}" target="_blank" rel="noopener" class="pill pill-accent" style="text-decoration:none; font-size:11px;">🔍 Jak wygląda</a>
+              </div>
             </div>`;
           })
           .join('')}
@@ -630,10 +783,70 @@ function openCalendarModal() {
   );
 }
 
+function openAiCoachModal() {
+  const history = (state.aiChatHistory || []).slice(-6);
+  const hasKey = !!(state.geminiApiKey || '').trim();
+
+  openModal(
+    '✨ Trener i Dietetyk AI',
+    `
+      ${
+        !hasKey
+          ? `<div class="card card-accent">
+              <div class="title-md">Włącz Asystenta AI (za darmo)</div>
+              <div class="muted small">Wklej darmowy klucz Gemini API z Google AI Studio w Ustawieniach. Klucz zapisuje się wyłącznie w Twoim telefonie.</div>
+              <button class="btn btn-primary btn-sm" data-action="open-settings-from-ai">Otwórz Ustawienia</button>
+            </div>`
+          : ''
+      }
+
+      <div class="row-wrap">
+        <button class="btn btn-sm" data-action="ai-quick" data-val="Oceń moje aktualne postępy i podpowiedz 1 konkretną rzecz na ten tydzień.">📊 Oceń postępy</button>
+        <button class="btn btn-sm" data-action="ai-quick" data-val="Mam ochotę na coś słodkiego wieczorem, co mogę kupić w Lidlu lub Biedronce do 200 kcal?">🍫 Słodkie w sklepie</button>
+        <button class="btn btn-sm" data-action="ai-quick" data-val="Waga stoi od kilku dni, czy powinienem coś zmienić?">⚖️ Waga stoi</button>
+      </div>
+
+      <div id="aiChatBox" style="display:flex; flex-direction:column; gap:8px; max-height:42dvh; overflow-y:auto;">
+        ${
+          history.length
+            ? history
+                .map(
+                  (m) => `
+                <div style="padding:10px 12px; border-radius:12px; font-size:13px; white-space:pre-wrap; ${
+                  m.role === 'user'
+                    ? 'background:var(--primary); color:var(--primary-fg); align-self:flex-end; max-width:88%;'
+                    : 'background:var(--surface-2); color:var(--text); align-self:flex-start; max-width:94%;'
+                }">${m.text}</div>`
+                )
+                .join('')
+            : `<div class="muted small" style="padding:8px 0;">Zapytaj o swoje wyniki, zamiennik posiłku albo ćwiczenie – AI widzi Twoją wagę, kroki i tydzień planu.</div>`
+        }
+        ${ui.aiCoachLoading ? `<div class="muted small">✨ Analizuję Twoje dane...</div>` : ''}
+      </div>
+
+      <form id="aiCoachForm" style="display:flex; gap:8px;">
+        <input class="input" name="q" placeholder="Napisz pytanie do trenera AI..." required ${ui.aiCoachLoading ? 'disabled' : ''} />
+        <button type="submit" class="btn btn-primary" ${ui.aiCoachLoading ? 'disabled' : ''}>Wyślij</button>
+      </form>
+    `
+  );
+}
+
 function openSettingsModal() {
   openModal(
     'Ustawienia i kopia zapasowa',
     `
+      <div class="field">
+        <label>Klucz Gemini API (do generowania przepisów i Trenera AI)</label>
+        <input class="input" id="setGeminiKey" type="password" placeholder="AIzaSy..." value="${state.geminiApiKey || ''}" />
+        <div class="small muted">Darmowy klucz wygenerujesz na <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--accent);">aistudio.google.com/apikey</a>. Zapisuje się tylko w Twoim telefonie.</div>
+      </div>
+
+      <div class="field">
+        <label>Nielubiane składniki (oddzielone przecinkiem – AI ich unika)</label>
+        <input class="input" id="setDisliked" type="text" value="${(state.dislikedFoods || []).join(', ')}" placeholder="np. surowy zielony ogórek, brukselka" />
+      </div>
+
       <div class="field">
         <label>Data startu planu (auto-obliczanie tygodnia 1–4)</label>
         <input class="input" id="setStartDate" type="date" value="${state.startDate}" />
@@ -655,6 +868,12 @@ function openSettingsModal() {
       </div>
 
       <button class="btn btn-primary btn-full" data-action="save-settings">Zapisz ustawienia</button>
+
+      ${
+        (state.rejectedRecipeIds || []).length
+          ? `<button class="btn btn-sm btn-full" data-action="restore-recipes">Przywróć odrzucone przepisy (${state.rejectedRecipeIds.length})</button>`
+          : ''
+      }
 
       <div style="border-top:1px solid var(--border); padding-top:12px; display:flex; flex-direction:column; gap:8px;">
         <div class="small" style="font-weight:700;">Kopia zapasowa danych (JSON)</div>
@@ -743,6 +962,29 @@ document.addEventListener('click', (e) => {
     state.shoppingChecked = {};
     updateAndRender();
     showToast('Lista zakupów wyczyszczona');
+  } else if (action === 'week-meal-delta') {
+    const id = el.dataset.id;
+    const delta = Number(el.dataset.val);
+    if (!state.weeklyPlan) state.weeklyPlan = {};
+    const next = Math.max(0, Math.min(7, Number(state.weeklyPlan[id] || 0) + delta));
+    if (next === 0) delete state.weeklyPlan[id];
+    else state.weeklyPlan[id] = next;
+    updateAndRender();
+  } else if (action === 'toggle-staple') {
+    const id = el.dataset.id;
+    const list = state.weeklyStaples || [];
+    state.weeklyStaples = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    updateAndRender();
+  } else if (action === 'toggle-weekly-item') {
+    const id = el.dataset.id;
+    if (!state.weeklyChecked) state.weeklyChecked = {};
+    state.weeklyChecked[id] = !state.weeklyChecked[id];
+    updateAndRender();
+  } else if (action === 'clear-weekly-checked') {
+    state.weeklyChecked = {};
+    state.weeklyExtras = [];
+    updateAndRender();
+    showToast('Koszyk tygodniowy wyczyszczony');
   } else if (action === 'del-weight') {
     state.weights = state.weights.filter((w) => w.date !== el.dataset.date);
     updateAndRender();
@@ -786,6 +1028,12 @@ document.addEventListener('click', (e) => {
     updateAndRender();
     openSettingsModal();
   } else if (action === 'save-settings') {
+    state.geminiApiKey = (document.getElementById('setGeminiKey').value || '').trim();
+    const rawDisliked = document.getElementById('setDisliked').value || '';
+    state.dislikedFoods = rawDisliked
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     state.startDate = document.getElementById('setStartDate').value || PLAN_META.defaultStartDate;
     state.startWeight = parseFloat(document.getElementById('setStartWeight').value) || 79.0;
     state.goalWeight = parseFloat(document.getElementById('setGoalWeight').value) || 74.0;
@@ -793,6 +1041,52 @@ document.addEventListener('click', (e) => {
     updateAndRender();
     closeModal();
     showToast('Zapisano ustawienia');
+  } else if (action === 'open-settings-from-ai') {
+    openSettingsModal();
+  } else if (action === 'reject-recipe') {
+    const id = el.dataset.id;
+    const reason = prompt('Odrzucam przepis! Jeśli nie lubisz w nim konkretnego składnika, wpisz go poniżej (AI będzie go unikać) lub zostaw puste:', '');
+    if (reason === null) return;
+    if (!state.rejectedRecipeIds.includes(id)) state.rejectedRecipeIds.push(id);
+    if (reason.trim()) {
+      const clean = reason.trim();
+      if (!state.dislikedFoods.includes(clean)) state.dislikedFoods.push(clean);
+    }
+    ui.selectedRecipeIdx = 0;
+    updateAndRender();
+    showToast('Przepis odrzucony 👍');
+  } else if (action === 'restore-recipes') {
+    state.rejectedRecipeIds = [];
+    ui.selectedRecipeIdx = 0;
+    updateAndRender();
+    if (!modalOverlay.classList.contains('hidden')) openSettingsModal();
+    showToast('Przywrócono domyślne przepisy');
+  } else if (action === 'ai-gen-recipe') {
+    if (!state.geminiApiKey) {
+      showToast('Najpierw wpisz klucz Gemini API w Ustawieniach');
+      openSettingsModal();
+      return;
+    }
+    const hintEl = document.getElementById('aiRecipeHint');
+    const hint = hintEl ? hintEl.value.trim() : '';
+    ui.aiGeneratingRecipe = true;
+    render();
+    const existingNames = getAllRecipes(state).map((r) => r.name);
+    generateRecipeAI(state, hint, existingNames)
+      .then((newRec) => {
+        state.customRecipes.push(newRec);
+        ui.aiGeneratingRecipe = false;
+        ui.selectedRecipeIdx = getAllRecipes(state).length - 1;
+        updateAndRender();
+        showToast(`Dodano: ${newRec.name}`);
+      })
+      .catch((err) => {
+        ui.aiGeneratingRecipe = false;
+        render();
+        showToast(err.message || 'Błąd generowania przepisu');
+      });
+  } else if (action === 'ai-quick') {
+    sendCoachQuestion(el.dataset.val);
   } else if (action === 'export-json') {
     exportBackupJSON(state);
     showToast('Pobrano kopię zapasową JSON');
@@ -883,9 +1177,49 @@ document.addEventListener('submit', (e) => {
     ui.selectedRecipeIdx = getAllRecipes(state).length - 1;
     updateAndRender();
     showToast('Dodano własny przepis!');
+  } else if (e.target.id === 'addWeeklyExtraForm') {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) return;
+    if (!state.weeklyExtras) state.weeklyExtras = [];
+    state.weeklyExtras.push({ name, qty: 1, unit: 'szt.' });
+    updateAndRender();
+    showToast(`Dopisano: ${name}`);
+  } else if (e.target.id === 'aiCoachForm') {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const q = String(fd.get('q') || '').trim();
+    if (q) sendCoachQuestion(q);
   }
 });
 
+function sendCoachQuestion(question) {
+  if (!state.geminiApiKey) {
+    showToast('Najpierw wpisz klucz Gemini API w Ustawieniach');
+    openSettingsModal();
+    return;
+  }
+  state.aiChatHistory = [...(state.aiChatHistory || []), { role: 'user', text: question }].slice(-12);
+  ui.aiCoachLoading = true;
+  saveState(state);
+  openAiCoachModal();
+
+  askCoachAI(state, question, getCurrentWeek(), getWorkoutsThisWeek())
+    .then((reply) => {
+      state.aiChatHistory = [...(state.aiChatHistory || []), { role: 'ai', text: reply }].slice(-12);
+      ui.aiCoachLoading = false;
+      saveState(state);
+      openAiCoachModal();
+    })
+    .catch((err) => {
+      ui.aiCoachLoading = false;
+      openAiCoachModal();
+      showToast(err.message || 'Błąd AI');
+    });
+}
+
+document.getElementById('btnAiCoach').addEventListener('click', openAiCoachModal);
 document.getElementById('btnCalendarQuick').addEventListener('click', openCalendarModal);
 document.getElementById('btnSettings').addEventListener('click', openSettingsModal);
 document.getElementById('modalClose').addEventListener('click', closeModal);

@@ -26,7 +26,18 @@ export function getDefaultState() {
       // { date: 'YYYY-MM-DD', value: 92.0 }
     ],
     customRecipes: [],
+    rejectedRecipeIds: [],
+    dislikedFoods: ['surowy zielony ogórek'],
+    geminiApiKey: '',
+    aiChatHistory: [],
     shoppingChecked: {},
+    weeklyPlan: {
+      'curry-kurczak': 3,
+      'chili-indyk': 3,
+    },
+    weeklyStaples: ['st-skyr', 'st-pudding', 'st-milk', 'st-bananas'],
+    weeklyExtras: [],
+    weeklyChecked: {},
     gymLogs: {
       // exerciseId: { weight: '40 kg', doneDate: 'YYYY-MM-DD' }
     },
@@ -68,7 +79,8 @@ export function saveState(state) {
 }
 
 export function getAllRecipes(state) {
-  return [...DEFAULT_RECIPES, ...(state.customRecipes || [])];
+  const rejected = new Set(state.rejectedRecipeIds || []);
+  return [...DEFAULT_RECIPES, ...(state.customRecipes || [])].filter((r) => !rejected.has(r.id));
 }
 
 export function exportBackupJSON(state) {

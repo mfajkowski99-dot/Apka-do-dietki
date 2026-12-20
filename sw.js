@@ -1,4 +1,4 @@
-const CACHE_NAME = 'plan-5kg-v1';
+const CACHE_NAME = 'plan-5kg-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const ASSETS = [
   './js/data.js',
   './js/storage.js',
   './js/ics.js',
+  './js/ai.js',
+  './js/shopping.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',
